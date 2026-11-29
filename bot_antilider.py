@@ -44,9 +44,8 @@ from urllib.parse import urlparse, parse_qs
 # CONFIGURAÇÕES
 # ─────────────────────────────────────────────
 
-TELEGRAM_TOKEN = "8738278665:AAHlFTsZfaVMqDPyLByiNB_EG6EBIhGD20Q"
-MERCADOPAGO_ACCESS_TOKEN = "APP_USR-4583982947872694-040719-2434778fb7385091dd755d15f4f67106-3322210976"
-
+TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN", "").strip()
+MERCADOPAGO_ACCESS_TOKEN = os.environ.get("MERCADOPAGO_ACCESS_TOKEN", "").strip()
 # Catálogo de livros (Mercado Pago / Entrega Automática)
 BOOKS = {
     "antilider": {
@@ -120,7 +119,7 @@ logger = logging.getLogger(__name__)
 # MERCADO PAGO SDK
 # ─────────────────────────────────────────────
 
-mp_sdk = mercadopago.SDK(MERCADOPAGO_ACCESS_TOKEN)
+mp_sdk = mercadopago.SDK(MERCADOPAGO_ACCESS_TOKEN) if MERCADOPAGO_ACCESS_TOKEN else None
 
 # ─────────────────────────────────────────────
 # ARMAZENAMENTO EM MEMÓRIA
@@ -198,8 +197,26 @@ DIVULGAR_TEXT = (
 # ─────────────────────────────────────────────
 
 
+def hotmart_buttons():
+    return [
+        [InlineKeyboardButton(f"{product['emoji']} {product['title']}", url=product["url"])]
+        for product in HOTMART_PRODUCTS
+    ]
+
+
+async def cmd_hotmart(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Mostra o catálogo Hotmart com os links originais."""
+    await update.message.reply_text(
+        "Escolha um título para abrir a página da Hotmart:",
+        reply_markup=InlineKeyboardMarkup(hotmart_buttons()),
+    )
+
+
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Apresenta o menu de livros disponíveis."""
+    if mp_sdk is None:
+        await cmd_hotmart(update, context)
+        return
     keyboard_buttons = [
         [
             InlineKeyboardButton(
@@ -221,14 +238,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         ],
     ]
     
-    # Adiciona os botões da Hotmart
-    for product in HOTMART_PRODUCTS:
-        keyboard_buttons.append([
-            InlineKeyboardButton(
-                f"{product['emoji']} Hotmart: {product['title']}",
-                url=product['url']
-            )
-        ])
+    keyboard_buttons.extend(hotmart_buttons())
 
     keyboard = InlineKeyboardMarkup(keyboard_buttons)
     
@@ -492,6 +502,9 @@ async def send_book_via_app(chat_id: int, book_id: str) -> None:
 async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Roteia os callbacks dos botões inline."""
     query = update.callback_query
+    if mp_sdk is None:
+        await query.answer("Use /hotmart para ver os títulos disponíveis.", show_alert=True)
+        return
     data = query.data
 
     if data.startswith("select_book|"):
@@ -609,27 +622,31 @@ def main():
     logger.info("  BOT MULTI-LIVROS & HOTMART — Iniciando...")
     logger.info("=" * 50)
 
-    for book_id, book in BOOKS.items():
-        pdf_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), book["pdf_filename"])
-        if not Path(pdf_path).is_file():
-            logger.error("ERRO: Arquivo PDF não encontrado em %s", pdf_path)
-            logger.error("Coloque o arquivo '%s' na mesma pasta do bot.", book["pdf_filename"])
-            return
+    if not TELEGRAM_TOKEN:
+        raise SystemExit("Configure TELEGRAM_TOKEN no ambiente antes de iniciar o bot.")
 
-    logger.info("✅ Todos os PDFs encontrados:")
-    for book_id, book in BOOKS.items():
-        logger.info("   • %s (%s) — R$ %.2f", book["title"], book["pdf_filename"], book["price"])
+    if mp_sdk is not None:
+        for book_id, book in BOOKS.items():
+            pdf_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), book["pdf_filename"])
+            if not Path(pdf_path).is_file():
+                logger.error("ERRO: Arquivo PDF não encontrado em %s", pdf_path)
+                logger.error("Coloque o arquivo '%s' na mesma pasta do bot.", book["pdf_filename"])
+                return
 
-    if WEBHOOK_BASE_URL:
-        logger.info("Webhook configurado: %s/webhook", WEBHOOK_BASE_URL)
-    else:
-        logger.info(
-            "WEBHOOK_BASE_URL não configurada. "
-            "O bot funcionará com verificação manual (botão 'Já paguei')."
-        )
+        logger.info("✅ Todos os PDFs encontrados:")
+        for book_id, book in BOOKS.items():
+            logger.info("   • %s (%s) — R$ %.2f", book["title"], book["pdf_filename"], book["price"])
 
-    webhook_thread = Thread(target=start_webhook_server, daemon=True)
-    webhook_thread.start()
+        if WEBHOOK_BASE_URL:
+            logger.info("Webhook configurado: %s/webhook", WEBHOOK_BASE_URL)
+        else:
+            logger.info(
+                "WEBHOOK_BASE_URL não configurada. "
+                "O bot funcionará com verificação manual (botão 'Já paguei')."
+            )
+
+        webhook_thread = Thread(target=start_webhook_server, daemon=True)
+        webhook_thread.start()
 
     telegram_app = (
         Application.builder()
@@ -638,6 +655,7 @@ def main():
     )
 
     telegram_app.add_handler(CommandHandler("start", cmd_start))
+    telegram_app.add_handler(CommandHandler("hotmart", cmd_hotmart))
     telegram_app.add_handler(CommandHandler("grupos", cmd_grupos))
     telegram_app.add_handler(CommandHandler("divulgar", cmd_divulgar))
     telegram_app.add_handler(CallbackQueryHandler(callback_router))
